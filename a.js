@@ -116,9 +116,14 @@
             '.my-ep__seasons{position:absolute;top:-4.4em;left:1em;right:3.4em;height:3em;white-space:nowrap;overflow:hidden}',
             '.my-ep__season{display:inline-block;font-size:1.25em;line-height:2.2em;padding:0 1em;margin-right:.4em;border-radius:.5em;color:rgba(255,255,255,.65)}',
             '.my-ep__season.active{color:#fff;box-shadow:inset 0 -.16em 0 #fff;border-radius:0}',
-            '.my-ep__season.focus{background:#fff;color:#0c0e13;border-radius:.5em;box-shadow:none}',
+            '.my-ep__arrow{position:absolute;top:-4.4em;width:1.1em;height:3em;padding:.85em 0;color:#fff;opacity:.75;box-sizing:border-box}',
+            '.my-ep__arrow.off{opacity:.15}',
+            '.my-ep__arrow.prev{left:0}.my-ep__arrow.next{right:3.4em}',
+            '.my-ep__arrow svg{display:block;width:.8em;height:1.3em}',
+            '.my-ep.many .my-ep__seasons{left:1.8em;right:5.2em}',
             '.my-ep .torrent-files>*{margin:0 0 .5em}',
-            '.my-ep .my-row{display:flex;align-items:center;background:none;border-radius:.7em;padding:.6em;color:#fff}',
+            // Lampa прячет строки дальше двух экранов и сама их уже не вернёт
+            '.my-ep .my-row{visibility:visible!important;display:flex;align-items:center;background:none;border-radius:.7em;padding:.6em;color:#fff}',
             '.my-ep .my-row::after{display:none}',
             '.my-ep .my-row.focus{background:#fff;color:#0c0e13}',
             '.my-row__pic{position:relative;flex:none;width:11.2em;height:6.3em;border-radius:.45em;overflow:hidden;background:#232732 center/cover}',
@@ -150,6 +155,7 @@
         var details = {}; // серии с TMDB: {сезон: {episodes: []}}
         var timer = null;
         var refresh = null; // обновить описание серии под фокусом
+        var rekey = null;   // вернуть свои кнопки влево-вправо
 
         // Запомнить описания серий: Lampa запрашивает их сама перед показом окна
         var seasons = Lampa.Api.seasons;
@@ -189,6 +195,7 @@
             return {
                 season: element.season || 0,
                 number: element.episode || 0,
+                label: (/^(\d{1,3}\s*[-–]\s*\d{1,3})(?=\D)/.exec((element.path || '').split('/').pop()) || [])[1] || element.episode || 0, // «01-02» - две серии в файле
                 plain: !episode.name || /^((серия|эпизод|episode)\s*\d+|\d+(-я)? (серия|эпизод))$/i.test(episode.name.trim()), // названия нет, только номер
                 name: episode.name || (element.episode ? 'Серия ' + element.episode : element.path_human || element.title || ''),
                 date: date(episode.air_date),
@@ -264,7 +271,7 @@
                 var view = one.view.hash ? Lampa.Timeline.view(one.view.hash) : {};
                 var meta = [];
 
-                if (one.number) meta.push('Сезон ' + one.season + (one.plain ? '' : ', серия ' + one.number));
+                if (one.number) meta.push('Сезон ' + one.season + (one.plain ? '' : (one.label == one.number ? ', серия ' : ', серии ') + one.label));
                 if (one.time) meta.push(minutes(one.time));
                 if (one.size) meta.push(one.size);
 
@@ -298,7 +305,7 @@
                 file.item.empty().off('visible').removeClass('torrent-serial torrent-file layer--visible layer--render').addClass('my-row').append(
                     pic.append(line),
                     $('<div class="my-row__body"></div>').append(
-                        $('<div class="my-row__name"></div>').text((one.number && !one.plain ? one.number + '. ' : '') + one.name),
+                        $('<div class="my-row__name"></div>').text((one.number && !one.plain ? one.label + '. ' : '') + one.name),
                         $('<div class="my-row__date"></div>').text(one.date || one.size)
                     ),
                     $('<div class="my-row__seen">Просмотрено</div>')
@@ -311,57 +318,111 @@
                 }));
             }
 
-            function collect(target) {
-                Lampa.Controller.collectionSet(scroll);
-                Lampa.Controller.collectionFocus(target, scroll);
+            var current = null; // открытый сезон
+            var places = {};    // на какой серии стояли в каждом сезоне
+
+            function list(number) {
+                return files.filter(function (file) {
+                    return file.info.season == number;
+                });
             }
 
-            function season(number) {
+            // Показать сезон и поставить фокус на серию, где остановились
+            function open(number, target) {
+                var rows = list(number);
+                var scroller = Lampa.Modal.scroll();
+
+                current = number;
+                target = target || places[number] || next(rows);
+
                 holder.children().detach();
-                holder.append(files.filter(function (file) {
-                    return file.info.season == number;
-                }).map(function (file) {
+                holder.append(rows.map(function (file) {
                     return file.item[0];
                 }));
 
                 tabs.children().each(function () {
-                    $(this).toggleClass('active', $(this).data('season') == number);
+                    var tab = $(this);
+                    var active = tab.data('season') == number;
+
+                    tab.toggleClass('active', active);
+
+                    // Сезонов бывает больше, чем помещается
+                    if (active) tabs[0].scrollLeft = this.offsetLeft - (tabs[0].clientWidth - this.offsetWidth) / 2;
+                });
+
+                modal.find('.my-ep__arrow.prev').toggleClass('off', order.indexOf(number) == 0);
+                modal.find('.my-ep__arrow.next').toggleClass('off', order.indexOf(number) == order.length - 1);
+
+                scroller.immediate(rows[0].item); // без анимации: список сразу на месте, а не приезжает из старой позиции
+                Lampa.Controller.collectionSet(scroll);
+                Lampa.Controller.collectionFocus(target.item, scroll);
+            }
+
+            // Влево-вправо из любого места списка листают сезоны
+            function step(shift) {
+                var number = order[order.indexOf(current) + shift];
+
+                if (typeof number != 'undefined') open(number);
+            }
+
+            function keys() {
+                var enabled = Lampa.Controller.enabled();
+
+                if (enabled.name != 'modal' || !document.body.contains(modal[0]) || !modal.hasClass('my-ep')) return;
+
+                enabled.controller.left = safe('episodes', function () {
+                    step(-1);
+                });
+                enabled.controller.right = safe('episodes', function () {
+                    step(1);
                 });
             }
 
             files.forEach(row);
 
-            if (order.length > 1) {
-                order.forEach(function (number) {
-                    var tab = $('<div class="my-ep__season selector"></div>').data('season', number).text(number ? 'Сезон ' + number : 'Другое');
+            order.sort(function (a, b) {
+                return (a || 1000) - (b || 1000);
+            });
 
-                    tab.on('hover:focus', safe('episodes', function () {
-                        if (tab.hasClass('active')) return;
+            order.forEach(function (number) {
+                var tab = $('<div class="my-ep__season"></div>').data('season', number);
 
-                        season(number);
-                        Lampa.Modal.scroll().reset();
-                        Lampa.Controller.collectionSet(scroll);
-                    })).on('hover:enter', safe('episodes', function () {
-                        collect(holder.children()[0]);
-                    }));
+                tab.text(number ? 'Сезон ' + number : order.length > 1 ? 'Другое' : 'Файлы').on('click', safe('episodes', function () {
+                    open(number);
+                }));
 
-                    tabs.append(tab);
+                tabs.append(tab);
+            });
+
+            files.forEach(function (file) {
+                file.item.on('hover:focus', function () {
+                    places[file.info.season] = file;
                 });
+            });
+
+            modal.addClass('my-ep').toggleClass('many', order.length > 1).prepend(frame, '<div class="my-ep__shade"></div>', info);
+            scroll.append(tabs);
+
+            if (order.length > 1) {
+                scroll.append(
+                    '<div class="my-ep__arrow prev"><svg viewBox="0 0 8 13" fill="none"><path d="M6.8 1.2 1.6 6.5l5.2 5.3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></div>',
+                    '<div class="my-ep__arrow next"><svg viewBox="0 0 8 13" fill="none"><path d="m1.2 1.2 5.2 5.3-5.2 5.3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></div>'
+                );
             }
-            else tabs.append($('<div class="my-ep__season"></div>').text(order[0] ? 'Сезон ' + order[0] : 'Файлы'));
+
+            rekey = keys;
+            keys();
 
             var start = next(files);
 
-            modal.addClass('my-ep').prepend(frame, '<div class="my-ep__shade"></div>', info);
-            scroll.append(tabs);
-            season(start.info.season);
-            collect(start.item);
+            open(start.info.season, start);
         };
 
         episodes.hide = function () {
             clearTimeout(timer);
             clearInterval(poll);
             refresh = null;
+            rekey = null;
         };
 
         // Пока раздача отвечает: тот же экран с заготовками строк и числом подключённых раздающих
@@ -415,6 +476,13 @@
             clearInterval(poll);
             modal.removeClass('my-ep my-wait').children('.my-ep__frame,.my-ep__shade,.my-ep__info,.my-wait__rows').remove();
         }
+
+        // Lampa заново назначает кнопки окну, когда поверх него закрывается другое
+        Lampa.Modal.listener.follow('toggle', safe('episodes', function () {
+            if (rekey) setTimeout(safe('episodes', function () {
+                if (rekey) rekey();
+            }), 0);
+        }));
 
         Lampa.Modal.listener.follow('fullshow', safe('wait', function (e) {
             if (e.html.find('.modal-loading').length) wait(e.html);
@@ -533,6 +601,20 @@
         Lampa.Torserver.parse = function (data) {
             var path = data.path || '';
             var number = 0;
+            var parts = path.replace(/_/g, ' ').split('/');
+            var folder = /(?:season|сезон)\s*(\d+)|(\d+)\s*(?:season|сезон)|\bs(\d+)\b/i.exec(parts[parts.length - 2] || '');
+            var pair = /^(\d{1,3})\s*[-–]\s*\d{1,3}(?=\D)/.exec(parts[parts.length - 1]);
+
+            // «Season 02/01-02. Название» - две серии в одном файле, а не «сезон 1, серия 2»
+            if (folder && pair && !data.is_file) {
+                var both = {};
+
+                for (var key in data) both[key] = data[key];
+
+                both.path = 's' + parseInt(folder[1] || folder[2] || folder[3]) + 'e' + parseInt(pair[1]);
+
+                return parse(both);
+            }
 
             if (!data.is_file && data.movie && data.movie.number_of_seasons > 1 && !/сезон|season|\bs\d+/i.test(path.replace(/_/g, ' ')) && !/\b\d{1,2}[x-]\d+\b/i.test(path.split('/').pop())) {
                 number = seasonOf(picked && picked.title);
@@ -846,7 +928,8 @@
             return full(params, function (data) {
                 var key = (params.method || 'movie') + '/' + params.id;
 
-                if (!blocked(data) || closed[key]) return done(data);
+                // closed могли отметить раньше, по списку серий, поэтому смотрим, пробовали ли уже TMDB напрямую
+                if (!blocked(data) || (closed[key] && params.source == 'tmdb')) return done(data);
 
                 closed[key] = true;
                 params.source = 'tmdb';
@@ -877,7 +960,7 @@
             return seasons(tv, from, function (data) {
                 var key = 'tv/' + tv.id;
 
-                if (!blocked(data) || closed[key]) return clean(data);
+                if (!blocked(data)) return clean(data);
 
                 closed[key] = true;
                 seasons(tv, from, clean);
