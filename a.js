@@ -88,6 +88,274 @@
         });
     });
 
+    // Экран выбора серии: слева кадр и описание серии, на которой стоит фокус, справа список, сверху сезоны.
+    // Строки - это те же элементы, что сделала Lampa (на них висит запуск и меню), меняется только вид.
+    var episodes = { show: function () {}, hide: function () {} };
+
+    block('episodes', function () {
+        $('head').append('<style>' + [
+            'body.my-direct .modal{visibility:hidden}',
+            '.modal.my-ep{padding:0;background:#0c0e13}',
+            '.my-ep .modal__content{width:100%;max-width:none;height:100%;margin:0;padding:0;border-radius:0;background:none;box-shadow:none;transform:none}',
+            '.my-ep .modal__head{display:none}',
+            '.my-ep .modal__body{height:100%}',
+            '.my-ep__frame,.my-ep__shade{position:absolute;top:0;left:0;bottom:0;right:0}',
+            '.my-ep__frame{right:30%;background-size:cover;background-position:center;opacity:0;transition:opacity .35s}',
+            '.my-ep__frame.on{opacity:1}',
+            '.my-ep__shade{background:linear-gradient(90deg,rgba(12,14,19,.1) 0%,rgba(12,14,19,.3) 36%,#0c0e13 62%),linear-gradient(0deg,rgba(12,14,19,.96) 8%,rgba(12,14,19,.72) 34%,rgba(12,14,19,0) 68%)}',
+            '.my-ep__info{position:absolute;left:3.4em;bottom:3em;width:40%;color:#fff}',
+            '.my-ep__show{font-size:1.35em;opacity:.75;margin-bottom:.5em}',
+            '.my-ep__name{font-size:2.9em;line-height:1.12;font-weight:600;max-height:3.36em;overflow:hidden}',
+            '.my-ep__meta{font-size:1.25em;margin-top:.8em;opacity:.8}',
+            '.my-ep__meta span+span{margin-left:1.4em}',
+            '.my-ep__text{font-size:1.25em;line-height:1.45;margin-top:.8em;opacity:.8;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden}',
+            '.my-ep__left{font-size:1.25em;margin-top:1em;color:#ffd54a}',
+            '.my-ep .scroll{position:absolute;top:7em;right:0;bottom:0;width:47%;padding:0;overflow:visible;-webkit-mask-image:none!important;mask-image:none!important}',
+            '.my-ep .scroll__content{max-height:none!important;height:100%;padding:0;overflow:hidden}',
+            '.my-ep .scroll__body{padding:0 3.4em 3em 1em}',
+            '.my-ep__seasons{position:absolute;top:-4.4em;left:1em;right:3.4em;height:3em;white-space:nowrap;overflow:hidden}',
+            '.my-ep__season{display:inline-block;font-size:1.25em;line-height:2.2em;padding:0 1em;margin-right:.4em;border-radius:.5em;color:rgba(255,255,255,.65)}',
+            '.my-ep__season.active{color:#fff;box-shadow:inset 0 -.16em 0 #fff;border-radius:0}',
+            '.my-ep__season.focus{background:#fff;color:#0c0e13;border-radius:.5em;box-shadow:none}',
+            '.my-ep .torrent-files>*{margin:0 0 .5em}',
+            '.my-ep .my-row{display:flex;align-items:center;background:none;border-radius:.7em;padding:.6em;color:#fff}',
+            '.my-ep .my-row::after{display:none}',
+            '.my-ep .my-row.focus{background:#fff;color:#0c0e13}',
+            '.my-row__pic{position:relative;flex:none;width:11.2em;height:6.3em;border-radius:.45em;overflow:hidden;background:#232732 center/cover}',
+            '.my-row__pic .time-line{position:absolute;left:0;right:0;bottom:0;margin:0;height:.35em;border-radius:0;background:rgba(0,0,0,.55)}',
+            '.my-row__pic .time-line>div{height:100%;border-radius:0;background:#ffd54a}',
+            '.my-row__body{min-width:0;flex:1;padding:0 1.1em}',
+            '.my-row__name{font-size:1.45em;line-height:1.25;max-height:2.5em;overflow:hidden}',
+            '.my-row__date{font-size:1.1em;opacity:.65;margin-top:.35em}',
+            '.my-row.seen .my-row__pic{opacity:.45}',
+            '.my-row.seen .my-row__name{opacity:.6}',
+            '.my-row.seen.focus .my-row__pic,.my-row.seen.focus .my-row__name{opacity:1}',
+            '.my-row__seen{flex:none;font-size:1.1em;opacity:.65;padding-right:.6em;display:none}',
+            '.my-row.seen .my-row__seen{display:block}'
+        ].join('') + '</style>');
+
+        var MONTHS = 'января февраля марта апреля мая июня июля августа сентября октября ноября декабря'.split(' ');
+        var details = {}; // серии с TMDB: {сезон: {episodes: []}}
+        var timer = null;
+        var refresh = null; // обновить описание серии под фокусом
+
+        // Запомнить описания серий: Lampa запрашивает их сама перед показом окна
+        var seasons = Lampa.Api.seasons;
+
+        Lampa.Api.seasons = function (tv, from, done) {
+            details = {};
+
+            return seasons(tv, from, function (data) {
+                details = data || {};
+                done(data);
+            });
+        };
+
+        function date(text) {
+            var part = /^(\d{4})-(\d\d)-(\d\d)/.exec(text || '');
+
+            return part ? parseInt(part[3]) + ' ' + MONTHS[part[2] - 1] + ' ' + part[1] : '';
+        }
+
+        function minutes(count) {
+            var hours = Math.floor(count / 60);
+
+            return (hours ? hours + ' ч ' : '') + (count % 60 || !hours ? count % 60 + ' мин' : '');
+        }
+
+        function picture(path, size) {
+            return path ? Lampa.TMDB.image('t/p/' + size + path) : '';
+        }
+
+        function describe(file) {
+            var element = file.element;
+            var list = (details[element.season] || {}).episodes || [];
+            var episode = list.filter(function (one) {
+                return one.episode_number == element.episode;
+            })[0] || {};
+
+            return {
+                season: element.season || 0,
+                number: element.episode || 0,
+                plain: !episode.name || /^((серия|эпизод|episode)\s*\d+|\d+(-я)? (серия|эпизод))$/i.test(episode.name.trim()), // названия нет, только номер
+                name: episode.name || (element.episode ? 'Серия ' + element.episode : element.path_human || element.title || ''),
+                date: date(episode.air_date),
+                time: episode.runtime || 0,
+                text: episode.overview || '',
+                still: episode.still_path || '',
+                size: (element.size || '').replace('.', ','),
+                view: element.timeline || {}
+            };
+        }
+
+        function percent(file) {
+            return file.info.view.hash ? Lampa.Timeline.view(file.info.view.hash).percent : 0;
+        }
+
+        // С какой серии продолжать: начатая, иначе первая после досмотренных
+        function next(files) {
+            var last = -1;
+
+            files.forEach(function (file, i) {
+                if (percent(file) > 0) last = i;
+            });
+
+            if (last < 0) return files[0];
+
+            return percent(files[last]) < 90 ? files[last] : files[last + 1] || files[last];
+        }
+
+        episodes.show = function (files, params) {
+            var modal = $('.modal').last();
+            var scroll = modal.find('.scroll').first();
+            var holder = modal.find('.torrent-files');
+            var movie = params.movie || {};
+
+            if (!modal.length || !holder.length) return;
+
+            files.forEach(function (file) {
+                file.info = describe(file);
+            });
+
+            var order = [];
+
+            files.forEach(function (file) {
+                if (order.indexOf(file.info.season) < 0) order.push(file.info.season);
+            });
+
+            var frame = $('<div class="my-ep__frame"></div>');
+            var info = $('<div class="my-ep__info"><div class="my-ep__show"></div><div class="my-ep__name"></div><div class="my-ep__meta"></div><div class="my-ep__text"></div><div class="my-ep__left"></div></div>');
+            var tabs = $('<div class="my-ep__seasons"></div>');
+
+            function background(file) {
+                var url = picture(file.info.still, 'w1280') || picture(movie.backdrop_path, 'w1280');
+
+                clearTimeout(timer);
+                frame.removeClass('on');
+
+                if (!url) return;
+
+                timer = setTimeout(function () {
+                    var image = new Image();
+
+                    image.onload = function () {
+                        if (frame.data('url') == url) frame.css('background-image', 'url("' + url + '")').addClass('on');
+                    };
+
+                    frame.data('url', url);
+                    image.src = url;
+                }, 200);
+            }
+
+            function about(file, same) {
+                var one = file.info;
+                var view = one.view.hash ? Lampa.Timeline.view(one.view.hash) : {};
+                var meta = [];
+
+                if (one.number) meta.push('Сезон ' + one.season + (one.plain ? '' : ', серия ' + one.number));
+                if (one.time) meta.push(minutes(one.time));
+                if (one.size) meta.push(one.size);
+
+                info.find('.my-ep__show').text(movie.title || movie.name || '');
+                info.find('.my-ep__name').text(one.name);
+                info.find('.my-ep__meta').empty().append(meta.map(function (text) {
+                    return $('<span></span>').text(text);
+                }));
+                info.find('.my-ep__text').text(one.text);
+                info.find('.my-ep__left').text(view.percent > 0 && view.percent < 90 && view.duration ? 'Осталось ' + minutes(Math.max(1, Math.round((view.duration - view.time) / 60))) : '');
+
+                if (!same) background(file);
+            }
+
+            refresh = function () {
+                files.forEach(function (file) {
+                    file.item.toggleClass('seen', percent(file) >= 90);
+
+                    if (file.item.hasClass('focus')) about(file, true);
+                });
+            };
+
+            function row(file) {
+                var one = file.info;
+                var line = file.item.find('.time-line').detach();
+                var pic = $('<div class="my-row__pic"></div>');
+                var url = picture(one.still, 'w300') || picture(movie.backdrop_path, 'w300');
+
+                if (url) pic.css('background-image', 'url("' + url + '")');
+
+                file.item.empty().off('visible').removeClass('torrent-serial torrent-file layer--visible layer--render').addClass('my-row').append(
+                    pic.append(line),
+                    $('<div class="my-row__body"></div>').append(
+                        $('<div class="my-row__name"></div>').text((one.number && !one.plain ? one.number + '. ' : '') + one.name),
+                        $('<div class="my-row__date"></div>').text(one.date || one.size)
+                    ),
+                    $('<div class="my-row__seen">Просмотрено</div>')
+                );
+
+                file.item.toggleClass('seen', percent(file) >= 90).on('hover:focus', safe('episodes', function () {
+                    file.item.toggleClass('seen', percent(file) >= 90);
+                    Lampa.Modal.scroll().update(file.item, true);
+                    about(file);
+                }));
+            }
+
+            function collect(target) {
+                Lampa.Controller.collectionSet(scroll);
+                Lampa.Controller.collectionFocus(target, scroll);
+            }
+
+            function season(number) {
+                holder.children().detach();
+                holder.append(files.filter(function (file) {
+                    return file.info.season == number;
+                }).map(function (file) {
+                    return file.item[0];
+                }));
+
+                tabs.children().each(function () {
+                    $(this).toggleClass('active', $(this).data('season') == number);
+                });
+            }
+
+            files.forEach(row);
+
+            if (order.length > 1) {
+                order.forEach(function (number) {
+                    var tab = $('<div class="my-ep__season selector"></div>').data('season', number).text(number ? 'Сезон ' + number : 'Другое');
+
+                    tab.on('hover:focus', safe('episodes', function () {
+                        if (tab.hasClass('active')) return;
+
+                        season(number);
+                        Lampa.Modal.scroll().reset();
+                        Lampa.Controller.collectionSet(scroll);
+                    })).on('hover:enter', safe('episodes', function () {
+                        collect(holder.children()[0]);
+                    }));
+
+                    tabs.append(tab);
+                });
+            }
+            else tabs.append($('<div class="my-ep__season"></div>').text(order[0] ? 'Сезон ' + order[0] : 'Файлы'));
+
+            var start = next(files);
+
+            modal.addClass('my-ep').prepend(frame, '<div class="my-ep__shade"></div>', info);
+            scroll.append(tabs);
+            season(start.info.season);
+            collect(start.item);
+        };
+
+        episodes.hide = function () {
+            clearTimeout(timer);
+            refresh = null;
+        };
+
+        Lampa.Timeline.listener.follow('update', safe('episodes', function () {
+            if (refresh) refresh();
+        }));
+    });
+
     // Раздачи: быстрый запуск и место 1 «Продолжить торрент» - сразу та же раздача и тот же файл
     block('torrents', function () {
         var KEY = 'my_continue_torrents';
@@ -98,6 +366,7 @@
         var resume = null; // что продолжаем: запись из списка
         var opened = [];   // файлы открытой раздачи
         var changed = false;
+        var launch = null; // запуск без окна файлов: {started: плеер уже открыт}
 
         function read() {
             var list = Lampa.Storage.get(KEY, '[]');
@@ -161,18 +430,62 @@
         }
 
         // Какой файл включить сам: продолжаемый или единственный. Иначе выбирает человек
-        function target() {
+        function target(files) {
             if (resume) {
-                for (var i = 0; i < opened.length; i++) {
-                    if (opened[i].path == resume.path) {
+                for (var i = 0; i < files.length; i++) {
+                    if (files[i].path == resume.path) {
                         // серия досмотрена - включаем следующую
-                        return finished(resume) && opened[i + 1] ? opened[i + 1] : opened[i];
+                        return finished(resume) && files[i + 1] ? files[i + 1] : files[i];
                     }
                 }
             }
 
-            return opened.length == 1 ? opened[0] : null;
+            return files.length == 1 ? files[0] : null;
         }
+
+        // Окно файлов при таком запуске не показываем: оно нужно Lampa внутри, но человеку там нечего выбирать
+        function cover(on) {
+            $('body').toggleClass('my-direct', on);
+        }
+
+        // Закрыть скрытое окно: вернулись из плеера или отменили загрузку
+        function leave() {
+            if (!launch) return;
+
+            launch = null;
+
+            if (Lampa.Controller.enabled().name == 'modal') Lampa.Controller.back();
+
+            cover(false);
+        }
+
+        Lampa.Modal.listener.follow('toggle', safe('direct', function () {
+            if (!launch) return;
+
+            if (launch.started) return setTimeout(safe('direct', leave), 0);
+
+            var current = launch;
+
+            // Загрузка закончилась: либо сейчас откроется плеер, либо её отменили
+            setTimeout(safe('direct', function () {
+                if (launch === current && !current.started) leave();
+            }), 300);
+        }));
+
+        // Внешний плеер закрылся, Lampa снова на экране
+        function returned() {
+            if (launch && launch.started && Date.now() - launch.started > 1500) leave();
+        }
+
+        window.addEventListener('focus', safe('direct', returned));
+        window.addEventListener('keydown', safe('direct', returned), true);
+        document.addEventListener('visibilitychange', safe('direct', function () {
+            if (!document.hidden) returned();
+        }));
+
+        Lampa.Timeline.listener.follow('update', safe('direct', function () {
+            setTimeout(safe('direct', returned), 0);
+        }));
 
         Lampa.Listener.follow('torrent', safe('torrent', function (e) {
             if (e.type == 'onenter') {
@@ -185,23 +498,40 @@
             if (e.type == 'list_open') {
                 var current = opened = [];
 
+                launch = null;
+                cover(Boolean(target(e.items || [])));
+
                 // Список файлов строится сразу после этого события, запускаем, когда он готов
                 setTimeout(safe('autoplay', function () {
                     if (current !== opened) return; // раздачу успели закрыть
 
-                    var file = target();
+                    var file = target(opened);
 
                     resume = null;
 
-                    if (file) file.item.trigger('hover:enter');
+                    if (file) {
+                        launch = {};
+                        file.item.trigger('hover:enter');
+                    }
+                    else {
+                        cover(false);
+                        if (opened.length > 1) episodes.show(opened, e.params || {});
+                    }
                 }), 0);
             }
-            else if (e.type == 'render') opened.push({ path: e.element.path, item: e.item });
-            else if (e.type == 'onenter') remember(e.element, e.params && e.params.movie);
+            else if (e.type == 'render') opened.push({ path: e.element.path, item: e.item, element: e.element });
+            else if (e.type == 'onenter') {
+                if (launch) launch.started = Date.now();
+
+                remember(e.element, e.params && e.params.movie);
+            }
             else if (e.type == 'list_close') {
                 opened = [];
                 picked = null;
                 resume = null;
+                launch = null;
+                cover(false);
+                episodes.hide();
             }
         }));
 
@@ -356,10 +686,10 @@
         });
     });
 
-    // Карточки, закрытые сервером CUB («Контент заблокирован»), загружать напрямую с TMDB.
-    // Остальные карточки идут как обычно. Если TMDB недоступен (нет VPN), останется прежнее окно.
+    // Карточки и списки серий, закрытые сервером CUB (он отвечает {blocked: true}), загружать напрямую с TMDB.
+    // Остальное идёт как обычно. Если TMDB недоступен (нет VPN), карточка покажет прежнее окно, а серии останутся без описаний.
     block('unblock', function () {
-        var closed = {}; // какие карточки сервер закрыл: 'movie/123'
+        var closed = {}; // что сервер закрыл: 'movie/123'
         var api = null;
 
         function direct(url) {
@@ -368,35 +698,69 @@
             return found && closed[found[1]] ? 'https://api.themoviedb.org/3/' + url.replace(/^\//, '') : api.apply(this, arguments);
         }
 
-        Lampa.Listener.follow('activity', safe('unblock', function (e) {
-            if (e.type != 'init' || e.component != 'full') return;
-
-            var object = e.object;
-            var comp = object.activity && object.activity.component;
-
-            if (!comp || typeof comp.emit != 'function') return;
-
-            // Адрес TMDB меняют и другие плагины, поэтому проверяем перед каждой карточкой
+        // Адрес TMDB меняют и другие плагины, поэтому проверяем перед каждым запросом
+        function hook() {
             if (Lampa.TMDB.api !== direct) {
                 api = Lampa.TMDB.api;
                 Lampa.TMDB.api = direct;
             }
+        }
 
-            var emit = comp.emit;
+        function blocked(data) {
+            if (!data) return false;
 
-            comp.emit = function (name, status) {
-                var key = (object.method || (object.card && object.card.name ? 'tv' : 'movie')) + '/' + object.id;
+            for (var name in data) {
+                if (data[name] && data[name].blocked === true) return true;
+            }
 
-                if (name == 'error' && status && status.blocked && !status.lgbt && !closed[key]) {
-                    closed[key] = true;
-                    object.source = 'tmdb';
+            return false;
+        }
 
-                    return emit.call(comp, 'loadFull');
+        var full = Lampa.Api.full;
+
+        Lampa.Api.full = function (params, done, fail) {
+            hook();
+
+            return full(params, function (data) {
+                var key = (params.method || 'movie') + '/' + params.id;
+
+                if (!blocked(data) || closed[key]) return done(data);
+
+                closed[key] = true;
+                params.source = 'tmdb';
+
+                full(params, done, function () {
+                    if (data.movie && data.movie.blocked) done(data);
+                    else fail.apply(null, arguments);
+                });
+            }, fail);
+        };
+
+        var seasons = Lampa.Api.seasons;
+
+        Lampa.Api.seasons = function (tv, from, done) {
+            hook();
+
+            // Без списка серий окно файлов Lampa падает с ошибкой «reading 'filter'»
+            function clean(data) {
+                var result = {};
+
+                for (var season in data) {
+                    if (data[season] && Array.isArray(data[season].episodes)) result[season] = data[season];
                 }
 
-                return emit.apply(this, arguments);
-            };
-        }));
+                done(result);
+            }
+
+            return seasons(tv, from, function (data) {
+                var key = 'tv/' + tv.id;
+
+                if (!blocked(data) || closed[key]) return clean(data);
+
+                closed[key] = true;
+                seasons(tv, from, clean);
+            });
+        };
     });
 
     // Кнопка «Трейлер»: официальный трейлер Кинопоиска, запасные - русские с Rutube. Долгое нажатие - выбор из нескольких.
