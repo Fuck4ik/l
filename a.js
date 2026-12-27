@@ -356,7 +356,50 @@
         });
     });
 
-    // Кнопка «Трейлер»: русский трейлер с Rutube в 1080p, запускается сразу. Долгое нажатие - выбор из нескольких.
+    // Карточки, закрытые сервером CUB («Контент заблокирован»), загружать напрямую с TMDB.
+    // Остальные карточки идут как обычно. Если TMDB недоступен (нет VPN), останется прежнее окно.
+    block('unblock', function () {
+        var closed = {}; // какие карточки сервер закрыл: 'movie/123'
+        var api = null;
+
+        function direct(url) {
+            var found = /^\/?((movie|tv)\/\d+)/.exec(url || '');
+
+            return found && closed[found[1]] ? 'https://api.themoviedb.org/3/' + url.replace(/^\//, '') : api.apply(this, arguments);
+        }
+
+        Lampa.Listener.follow('activity', safe('unblock', function (e) {
+            if (e.type != 'init' || e.component != 'full') return;
+
+            var object = e.object;
+            var comp = object.activity && object.activity.component;
+
+            if (!comp || typeof comp.emit != 'function') return;
+
+            // Адрес TMDB меняют и другие плагины, поэтому проверяем перед каждой карточкой
+            if (Lampa.TMDB.api !== direct) {
+                api = Lampa.TMDB.api;
+                Lampa.TMDB.api = direct;
+            }
+
+            var emit = comp.emit;
+
+            comp.emit = function (name, status) {
+                var key = (object.method || (object.card && object.card.name ? 'tv' : 'movie')) + '/' + object.id;
+
+                if (name == 'error' && status && status.blocked && !status.lgbt && !closed[key]) {
+                    closed[key] = true;
+                    object.source = 'tmdb';
+
+                    return emit.call(comp, 'loadFull');
+                }
+
+                return emit.apply(this, arguments);
+            };
+        }));
+    });
+
+    // Кнопка «Трейлер»: официальный трейлер Кинопоиска, запасные - русские с Rutube. Долгое нажатие - выбор из нескольких.
     // Встроенную кнопку убираем: она показывает список роликов YouTube, которые на телевизоре почти не играют.
     block('trailer', function () {
         window.lampa_settings.disable_features.trailers = true;
@@ -423,7 +466,7 @@
             }).slice(0, 8);
         }
 
-        // Запросы идут через приложение: Rutube не разрешает их со страницы
+        // Запросы идут через приложение: Rutube и Кинопоиск не разрешают их со страницы
         function get(url, done, fail, params) {
             var network = new Lampa.Reguest();
 
@@ -431,7 +474,50 @@
             network.native(url, safe('trailer_get', done), safe('trailer_get', fail), false, params);
         }
 
-        // done([]) - ничего не нашлось, done(null) - Rutube не ответил
+        // Номер фильма на Кинопоиске по номеру TMDB или IMDb - из открытой базы Wikidata
+        function kinopoiskId(card, tv, done) {
+            var ready = parseInt(card.kinopoisk_id || card.kp_id);
+
+            if (ready) return done(ready);
+
+            var parts = ['{ ?film wdt:' + (tv ? 'P4983' : 'P4947') + ' "' + parseInt(card.id) + '" }'];
+
+            if (/^tt\d+$/.test(card.imdb_id || '')) parts.push('{ ?film wdt:P345 "' + card.imdb_id + '" }');
+
+            var query = 'SELECT ?kp WHERE { ' + parts.join(' UNION ') + ' ?film wdt:P2603 ?kp } LIMIT 1';
+            var network = new Lampa.Reguest();
+
+            network.timeout(6000);
+            network.silent('https://query.wikidata.org/sparql?format=json&query=' + encodeURIComponent(query), safe('trailer_id', function (json) {
+                var row = json && json.results && json.results.bindings && json.results.bindings[0];
+
+                done(row ? parseInt(row.kp.value) : 0);
+            }), function () {
+                done(0);
+            });
+        }
+
+        // Официальный трейлер из виджета Кинопоиска для сайтов: done({url, english}) или done(null)
+        function kinopoisk(kpid, done) {
+            get('https://widgets.kinopoisk.ru/discovery/film/' + kpid + '?noAd=1&onlyPlayer=1', function (page) {
+                var found = /streamUrl(?:%22|"):(?:%22|")(https?:.+?)(?:%22|")/.exec(page || '');
+
+                if (!found) return done(null);
+
+                var url = decodeURIComponent(found[1]);
+
+                // У старых фильмов дорожка бывает только английской, это видно в плейлисте
+                get(url, function (text) {
+                    done({ url: url, english: /LANGUAGE="en"/.test(text) && !/LANGUAGE="ru"/.test(text) });
+                }, function () {
+                    done({ url: url });
+                }, { dataType: 'text' });
+            }, function () {
+                done(null);
+            }, { dataType: 'text' });
+        }
+
+        // done([]) - ничего не нашлось, done(null) - источники не ответили
         function find(card, done) {
             var movie = {
                 title: card.title || card.name,
@@ -442,28 +528,57 @@
             var key = (movie.tv ? 'tv' : 'movie') + card.id;
             var entry = cache[key];
 
+            // Ссылки Кинопоиска живут ограниченное время
+            if (entry && entry.ready && Date.now() - entry.time > 1000 * 60 * 30) entry = null;
+
             if (entry) return entry.ready ? done(entry.list) : entry.wait.push(done);
 
             entry = cache[key] = { wait: [done] };
 
-            function ready(list) {
+            var left = 2;
+            var official = null;
+            var others = null;
+
+            function part() {
+                if (--left) return;
+
+                var list = others || [];
+
+                if (official) {
+                    var video = { title: 'Кинопоиск - официальный трейлер' + (official.english ? ' (английский)' : ''), url: official.url };
+
+                    list = official.english ? list.concat(video) : [video].concat(list);
+                }
+
                 entry.ready = true;
+                entry.time = Date.now();
                 entry.list = list;
 
-                if (!list) delete cache[key]; // сбой сети: в следующий раз спросить снова
+                if (!list.length && !others) {
+                    delete cache[key]; // сбой сети: в следующий раз спросить снова
+                    list = null;
+                }
 
                 entry.wait.forEach(function (call) {
                     call(list);
                 });
             }
 
+            kinopoiskId(card, movie.tv, function (kpid) {
+                if (!kpid) return part();
+
+                kinopoisk(kpid, function (video) {
+                    official = video;
+                    part();
+                });
+            });
+
             var query = [movie.title, movie.tv ? 'сериал' : movie.year || '', 'русский трейлер'].join(' ');
 
             get('https://rutube.ru/api/search/video/?format=json&query=' + encodeURIComponent(query), function (json) {
-                ready(pick((json && json.results) || [], movie));
-            }, function () {
-                ready(null);
-            });
+                others = pick((json && json.results) || [], movie);
+                part();
+            }, part);
         }
 
         // Лучшее качество до 1080p из общего плейлиста
@@ -490,6 +605,8 @@
         }
 
         function play(video) {
+            if (video.url) return Lampa.Android.openPlayer(video.url, { url: video.url, title: video.title });
+
             get('https://rutube.ru/api/play/options/' + video.id + '/?no_404=true&format=json', function (json) {
                 var master = json && json.video_balancer && (json.video_balancer.m3u8 || json.video_balancer.default);
 
@@ -527,7 +644,7 @@
                 items: list.map(function (video) {
                     return {
                         title: video.title,
-                        subtitle: Math.floor(video.time / 60) + ':' + ('0' + video.time % 60).slice(-2),
+                        subtitle: video.time ? Math.floor(video.time / 60) + ':' + ('0' + video.time % 60).slice(-2) : '',
                         video: video
                     };
                 }),
