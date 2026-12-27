@@ -130,6 +130,18 @@
             '.my-row.seen .my-row__pic{opacity:.45}',
             '.my-row.seen .my-row__name{opacity:.6}',
             '.my-row.seen.focus .my-row__pic,.my-row.seen.focus .my-row__name{opacity:1}',
+            '.my-ep .modal-loading{display:none}',
+            '.my-wait__rows{position:absolute;top:7em;right:3.4em;width:calc(47% - 4.4em)}',
+            '.my-wait__row{display:flex;align-items:center;padding:.6em;margin-bottom:.5em;animation:my-pulse 1.6s ease-in-out infinite}',
+            '.my-wait__row:nth-child(2){animation-delay:.15s}.my-wait__row:nth-child(3){animation-delay:.3s}.my-wait__row:nth-child(4){animation-delay:.45s}.my-wait__row:nth-child(5){animation-delay:.6s}',
+            '.my-wait__pic{flex:none;width:11.2em;height:6.3em;border-radius:.45em;background:#2b303c}',
+            '.my-wait__lines{flex:1;padding:0 1.1em}',
+            '.my-wait__lines i{display:block;height:1.1em;border-radius:.3em;background:#2b303c;width:62%}',
+            '.my-wait__lines i+i{height:.8em;width:34%;margin-top:.7em}',
+            '.my-wait__bar{position:relative;height:.25em;width:16em;margin-top:1.3em;border-radius:1em;background:rgba(255,255,255,.18);overflow:hidden}',
+            '.my-wait__bar i{position:absolute;top:0;bottom:0;left:0;width:35%;border-radius:1em;background:#ffd54a;animation:my-run 1.4s ease-in-out infinite}',
+            '@keyframes my-pulse{0%,100%{opacity:.35}50%{opacity:.8}}',
+            '@keyframes my-run{0%{transform:translateX(-100%)}100%{transform:translateX(290%)}}',
             '.my-row__seen{flex:none;font-size:1.1em;opacity:.65;padding-right:.6em;display:none}',
             '.my-row.seen .my-row__seen{display:block}'
         ].join('') + '</style>');
@@ -348,8 +360,74 @@
 
         episodes.hide = function () {
             clearTimeout(timer);
+            clearInterval(poll);
             refresh = null;
         };
+
+        // Пока раздача отвечает: тот же экран с заготовками строк и числом подключённых раздающих
+        var poll = null;
+
+        function wait(modal) {
+            var movie = episodes.movie || (Lampa.Activity.active() || {}).movie || {};
+            var frame = $('<div class="my-ep__frame"></div>');
+            var info = $('<div class="my-ep__info"><div class="my-ep__name"></div><div class="my-ep__meta"><span></span></div><div class="my-wait__bar"><i></i></div></div>');
+            var status = info.find('.my-ep__meta span').text('Подключаемся к раздаче');
+            var url = picture(movie.backdrop_path, 'w1280');
+            var rows = '';
+
+            info.find('.my-ep__name').text(movie.title || movie.name || '');
+
+            if (movie.number_of_seasons || movie.first_air_date) {
+                for (var i = 0; i < 5; i++) rows += '<div class="my-wait__row"><div class="my-wait__pic"></div><div class="my-wait__lines"><i></i><i></i></div></div>';
+            }
+
+            modal.addClass('my-ep my-wait').prepend(frame, '<div class="my-ep__shade"></div>', info, '<div class="my-wait__rows">' + rows + '</div>');
+
+            if (url) {
+                var image = new Image();
+
+                image.onload = function () {
+                    frame.css('background-image', 'url("' + url + '")').addClass('on');
+                };
+                image.src = url;
+            }
+
+            clearInterval(poll);
+
+            poll = setInterval(safe('wait', function () {
+                if (!modal.hasClass('my-wait') || !document.body.contains(modal[0])) return clearInterval(poll);
+
+                // Ссылка раздачи становится известна чуть позже, чем открывается окно
+                var hash = (/btih:([a-f0-9]{40})/i.exec(episodes.link || '') || [])[1];
+
+                if (!hash || !Lampa.Torserver.url()) return;
+
+                var network = new Lampa.Reguest();
+
+                network.timeout(1500);
+                network.silent(Lampa.Torserver.url() + '/torrents', function (json) {
+                    if (json && json.active_peers) status.text('Подключено раздающих: ' + json.active_peers);
+                }, function () {}, JSON.stringify({ action: 'get', hash: hash.toLowerCase() }));
+            }), 1000);
+        }
+
+        function ready(modal) {
+            clearInterval(poll);
+            modal.removeClass('my-ep my-wait').children('.my-ep__frame,.my-ep__shade,.my-ep__info,.my-wait__rows').remove();
+        }
+
+        Lampa.Modal.listener.follow('fullshow', safe('wait', function (e) {
+            if (e.html.find('.modal-loading').length) wait(e.html);
+        }));
+
+        // Вместо загрузки пришло другое содержимое: список файлов или ошибка
+        Lampa.Modal.listener.follow('update', safe('wait', function (e) {
+            if (e.html.hasClass('my-wait')) ready(e.html);
+        }));
+
+        Lampa.Modal.listener.follow('close', function () {
+            clearInterval(poll);
+        });
 
         Lampa.Timeline.listener.follow('update', safe('episodes', function () {
             if (refresh) refresh();
@@ -425,6 +503,8 @@
         function play(item) {
             resume = item;
             picked = { title: item.title, MagnetUri: item.link, poster: item.card.img };
+            episodes.link = item.link;
+            episodes.movie = item.card;
 
             Lampa.Torrent.start(picked, item.card);
         }
@@ -530,6 +610,7 @@
         Lampa.Listener.follow('torrent', safe('torrent', function (e) {
             if (e.type == 'onenter') {
                 picked = e.element;
+                episodes.link = picked.MagnetUri || picked.Link;
                 resume = null;
             }
         }));
@@ -572,6 +653,7 @@
                 launch = null;
                 cover(false);
                 episodes.hide();
+                episodes.movie = null;
             }
         }));
 
