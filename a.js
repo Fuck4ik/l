@@ -319,4 +319,261 @@
             if (e.type == 'ready') add();
         }));
     });
+
+    // Убрать Shots целиком: Lampa сама подгружает этот плагин, а с этим флагом он считает себя запущенным
+    block('no_shots', function () {
+        window.plugin_shots_ready = true;
+    });
+
+    // Кнопки карточки
+    var card_buttons = []; // что сделать с карточкой фильма после загрузки: function(событие full)
+
+    block('card', function () {
+        Lampa.Listener.follow('full', function (e) {
+            if (e.type != 'complite' || !e.link || !e.link.items || !e.link.items[0] || !e.link.items[0].html) return;
+
+            card_buttons.forEach(function (run) {
+                safe('card', run)(e, e.link.items[0], $(e.link.items[0].html));
+            });
+        });
+    });
+
+    // «Смотреть» сразу открывает торренты, без окна «Источник».
+    // Если появятся другие источники (онлайн-плагины), окно выбора остаётся.
+    block('watch', function () {
+        card_buttons.push(function (e, start, html) {
+            var emit = start.emit;
+
+            start.emit = function (name, context) {
+                if (name == 'watch') {
+                    var sources = html.find('.buttons--container > .full-start__button').not('.hide');
+
+                    if (sources.length == 1 && sources.hasClass('view--torrent')) return sources.trigger('hover:enter', [context || {}]);
+                }
+
+                return emit.apply(this, arguments);
+            };
+        });
+    });
+
+    // Кнопка «Трейлер»: русский трейлер с Rutube в 1080p, запускается сразу. Долгое нажатие - выбор из нескольких.
+    // Встроенную кнопку убираем: она показывает список роликов YouTube, которые на телевизоре почти не играют.
+    block('trailer', function () {
+        window.lampa_settings.disable_features.trailers = true;
+
+        var BAD = /обзор|реакци|разбор|пароди|фанат|fan.?made|концепт|concept|нейросет|геймплей|gameplay|отрыв|фрагмент|клип|саундтрек|озвучка трейлера|переозвуч|гоблин|прикол|мнение|новости|как снимали|за кадром|интервью|подкаст|стрим/i;
+        var COMMON = 'трейлер трейлеры тизер trailer teaser русский русская русском официальный официальная official дублированный дублированная дубляж дублир финальный финальная новый первый второй фильм фильма фильмы сериал сериала сезон мультфильм кино год года г на в и к с от the a of hd full uhd 4k 4к 2k 1080p 1080 720p озвучка рус rus ru субтитры премьера смотреть онлайн дата выхода 1 2 3 film show series season russian'.split(' ');
+        var cache = {};
+
+        function words(text) {
+            return (text || '').toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9]+/g, ' ').trim().split(' ').filter(Boolean);
+        }
+
+        // Из выдачи Rutube оставить трейлеры именно этого фильма, лучшие первыми
+        function pick(results, movie) {
+            var ru = words(movie.title);
+            var original = words(movie.original);
+            var known = COMMON.concat(ru, original);
+
+            return results.map(function (video) {
+                var name = video.title || '';
+                var list = words(name);
+                var time = video.duration || 0;
+
+                function has(title) {
+                    return title.length && title.every(function (word) {
+                        return list.indexOf(word) >= 0;
+                    });
+                }
+
+                if (time < 40 || time > 330) return null; // полные фильмы и нарезки
+                if (video.is_paid || video.is_adult || video.is_deleted || video.is_hidden || video.is_livestream) return null;
+                if (!/трейлер|тизер|trailer|teaser/i.test(name) || BAD.test(name)) return null;
+                if (!has(ru) && !has(original)) return null;
+
+                var years = (name.match(/\b(19|20)\d\d\b/g) || []).filter(function (year) {
+                    return ru.indexOf(year) < 0 && original.indexOf(year) < 0;
+                });
+                var near = years.some(function (year) {
+                    return Math.abs(year - movie.year) <= 1;
+                });
+
+                if (years.length && !near && !movie.tv) return null; // другая часть или ремейк
+
+                var extra = list.filter(function (word) {
+                    return known.indexOf(word) < 0 && !/^(19|20)\d\d$/.test(word);
+                }).length;
+
+                var score = Math.min(Math.log((video.hits || 0) + 1) / Math.LN10, 5) * 0.6 - Math.min(extra, 6) * 1.2;
+
+                if (has(ru)) score += 3;
+                if (has(ru) && has(original)) score += 2;
+                if (near) score += 4;
+                if (/русск|дубл|на рус/i.test(name)) score += 4;
+                if (/финальн|официальн/i.test(name)) score += 1;
+                if (/тизер|teaser/i.test(name) && !/трейлер|trailer/i.test(name)) score -= 3;
+                if (/субтитр|в оригинале|original|англ/i.test(name)) score -= 3;
+                if (time < 60) score -= 1;
+
+                return { id: video.id, title: name, time: time, score: score };
+            }).filter(function (video) {
+                return video && video.score >= 3;
+            }).sort(function (a, b) {
+                return b.score - a.score;
+            }).slice(0, 8);
+        }
+
+        // Запросы идут через приложение: Rutube не разрешает их со страницы
+        function get(url, done, fail, params) {
+            var network = new Lampa.Reguest();
+
+            network.timeout(8000);
+            network.native(url, safe('trailer_get', done), safe('trailer_get', fail), false, params);
+        }
+
+        // done([]) - ничего не нашлось, done(null) - Rutube не ответил
+        function find(card, done) {
+            var movie = {
+                title: card.title || card.name,
+                original: card.original_title || card.original_name,
+                year: parseInt(card.release_date || card.first_air_date) || 0,
+                tv: Boolean(card.name)
+            };
+            var key = (movie.tv ? 'tv' : 'movie') + card.id;
+            var entry = cache[key];
+
+            if (entry) return entry.ready ? done(entry.list) : entry.wait.push(done);
+
+            entry = cache[key] = { wait: [done] };
+
+            function ready(list) {
+                entry.ready = true;
+                entry.list = list;
+
+                if (!list) delete cache[key]; // сбой сети: в следующий раз спросить снова
+
+                entry.wait.forEach(function (call) {
+                    call(list);
+                });
+            }
+
+            var query = [movie.title, movie.tv ? 'сериал' : movie.year || '', 'русский трейлер'].join(' ');
+
+            get('https://rutube.ru/api/search/video/?format=json&query=' + encodeURIComponent(query), function (json) {
+                ready(pick((json && json.results) || [], movie));
+            }, function () {
+                ready(null);
+            });
+        }
+
+        // Лучшее качество до 1080p из общего плейлиста
+        function best(playlist) {
+            var found = null;
+            var height = 0;
+            var lines = (playlist + '').split('\n');
+
+            lines.forEach(function (line, i) {
+                var size = /RESOLUTION=\d+x(\d+)/.exec(line);
+                var link = (lines[i + 1] || '').trim();
+
+                if (size && +size[1] > height && +size[1] <= 1080 && /^https?:/.test(link)) {
+                    height = +size[1];
+                    found = link;
+                }
+            });
+
+            return found;
+        }
+
+        function error() {
+            Lampa.Noty.show('Не удалось открыть трейлер');
+        }
+
+        function play(video) {
+            get('https://rutube.ru/api/play/options/' + video.id + '/?no_404=true&format=json', function (json) {
+                var master = json && json.video_balancer && (json.video_balancer.m3u8 || json.video_balancer.default);
+
+                if (!master) return error();
+
+                function open(link) {
+                    Lampa.Android.openPlayer(link, { url: link, title: video.title });
+                }
+
+                get(master, function (text) {
+                    open(best(text) || master);
+                }, function () {
+                    open(master);
+                }, { dataType: 'text' });
+            }, error);
+        }
+
+        // Запасной вариант: официальный ролик из базы TMDB в приложении YouTube
+        function youtube(videos) {
+            var list = ((videos && videos.results) || []).filter(function (video) {
+                return video.key && (!video.site || video.site == 'YouTube') && (!video.type || /Trailer|Teaser/.test(video.type));
+            }).sort(function (a, b) {
+                return (b.iso_639_1 == 'ru') - (a.iso_639_1 == 'ru') || (b.type == 'Trailer') - (a.type == 'Trailer') || (b.official ? 1 : 0) - (a.official ? 1 : 0);
+            });
+
+            if (list.length) Lampa.Android.openYoutube(list[0].key);
+            else Lampa.Noty.show('Трейлер не найден');
+        }
+
+        function choose(list) {
+            var enabled = Lampa.Controller.enabled().name;
+
+            Lampa.Select.show({
+                title: 'Трейлеры',
+                items: list.map(function (video) {
+                    return {
+                        title: video.title,
+                        subtitle: Math.floor(video.time / 60) + ':' + ('0' + video.time % 60).slice(-2),
+                        video: video
+                    };
+                }),
+                onSelect: function (item) {
+                    Lampa.Controller.toggle(enabled);
+                    play(item.video);
+                },
+                onBack: function () {
+                    Lampa.Controller.toggle(enabled);
+                }
+            });
+        }
+
+        card_buttons.push(function (e, start, html) {
+            var card = e.data && e.data.movie;
+
+            if (!card || card.adult || !Lampa.Platform.is('android') || html.find('.my-trailer').length) return;
+
+            var button = $('<div class="full-start__button selector my-trailer"><svg><use xlink:href="#sprite-trailer"></use></svg><span>Трейлер</span></div>');
+            var busy = false;
+
+            function run(call) {
+                if (busy) return;
+                busy = true;
+
+                find(card, function (list) {
+                    busy = false;
+
+                    if (list && list.length) call(list);
+                    else youtube(e.data.videos);
+                });
+            }
+
+            button.on('hover:enter', safe('trailer', function () {
+                run(function (list) {
+                    play(list[0]);
+                });
+            })).on('hover:long', safe('trailer', function () {
+                run(choose);
+            })).on('hover:focus', function () {
+                start.last = button[0];
+            });
+
+            html.find('.full-start-new__buttons .button--play').after(button);
+
+            find(card, function () {}); // ищем заранее, чтобы по нажатию трейлер открылся сразу
+        });
+    });
 })();
