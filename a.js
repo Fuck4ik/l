@@ -429,6 +429,46 @@
             Lampa.Torrent.start(picked, item.card);
         }
 
+        // Сезон из названия раздачи: «3 сезон: 1-8 серии», «Сезон: 3», «S03». Несколько сезонов - 0
+        function seasonOf(title) {
+            title = title || '';
+
+            if (/\d+\s*[-–,]\s*\d+\s*(?:-?й\s*)?сезон/i.test(title)) return 0; // «1-2 сезоны»
+
+            var found = /(\d+)\s*(?:-?й\s*)?сезон/i.exec(title); // «3 сезон: 1-8 серии»
+
+            if (!found) {
+                if (/сезоны?:?\s*\d+\s*[-–,]\s*\d+|\bs\d+\s*[-–]\s*s?\d+/i.test(title)) return 0; // «Сезон: 1-3», «S01-S05»
+
+                found = /сезон:?\s*(\d+)/i.exec(title) || /season\s*(\d+)/i.exec(title) || /\bs(\d{1,2})(?:e\d+.*)?\b/i.exec(title);
+            }
+
+            return found ? parseInt(found[1]) : 0;
+        }
+
+        // Если в именах файлов сезона нет, Lampa считает его первым: путаются и серии, и отметки о просмотре.
+        // Подставляем сезон из названия раздачи.
+        var parse = Lampa.Torserver.parse;
+
+        Lampa.Torserver.parse = function (data) {
+            var path = data.path || '';
+            var number = 0;
+
+            if (!data.is_file && data.movie && data.movie.number_of_seasons > 1 && !/сезон|season|\bs\d+/i.test(path.replace(/_/g, ' ')) && !/\b\d{1,2}[x-]\d+\b/i.test(path.split('/').pop())) {
+                number = seasonOf(picked && picked.title);
+            }
+
+            if (number < 2 || number > data.movie.number_of_seasons) return parse(data);
+
+            var copy = {};
+
+            for (var name in data) copy[name] = data[name];
+
+            copy.path = 'season ' + number + '/' + path.split('/').pop();
+
+            return parse(copy);
+        };
+
         // Какой файл включить сам: продолжаемый или единственный. Иначе выбирает человек
         function target(files) {
             if (resume) {
